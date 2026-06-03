@@ -1,0 +1,26 @@
+{
+  "name": "yt-scraper",
+  "version": "0.1.0",
+  "description": "YouTube audio + subtitle scraper for Hindi TTS dataset collection",
+  "type": "module",
+  "scripts": {
+    "scrape:video": "node src/cli/index.js video",
+    "scrape:channel": "node src/cli/index.js channel"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "youtube",
+    "scraper",
+    "tts",
+    "hindi"
+  ],
+  "license": "UNLICENSED",
+  "dependencies": {
+    "commander": "^13.1.0",
+    "execa": "^9.5.2",
+    "pino": "^9.6.0",
+    "pino-pretty": "^13.0.0"
+  }
+}
