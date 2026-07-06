@@ -1,7 +1,24 @@
-node_modules/
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+build/
+dist/
+
+# Project output + state
 output/
 tmp/
 .env
 *.log
 .DS_Store
 .bin/
+scrape_state.json
+dataset.manifest.txt
+dataset_clean.manifest.txt
+dataset_asr_verified.manifest.txt
+filter_report.json
+asr_report.json

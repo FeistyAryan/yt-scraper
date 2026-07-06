@@ -1,0 +1,15 @@
+# Overlap detection (requires HF token — see python/README.md)
+pyannote.audio>=3.1.0
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# Music / non-speech detection
+panns-inference>=0.1.0
+librosa>=0.10.0
+
+# ASR transcript verification
+faster-whisper>=1.0.0
+
+# Utilities
+numpy>=1.24.0
+tqdm>=4.66.0
