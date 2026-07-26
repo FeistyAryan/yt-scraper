@@ -20,13 +20,16 @@ DEFAULT_USER_AGENT = (
 
 
 class AudioConfig(BaseModel):
-    sample_rate: int = 24_000
+    # 48 kHz through the whole pipeline: DeepFilterNet3 is native 48 kHz, and
+    # every earlier gate resamples down internally anyway. The final 24 kHz
+    # for TTS training happens in postprocess/finalize_clips.py, never before.
+    sample_rate: int = 48_000
     channels: int = 1
 
 
 class SegmentConfig(BaseModel):
     min_duration_sec: float = 3
-    max_duration_sec: float = 10
+    max_duration_sec: float = 8
     # Word-timed (auto-caption) boundary tuning. Caption timestamps jitter around
     # real speech by a few hundred ms, so cuts get a margin on each side.
     boundary_start_pad_sec: float = 0.10  # start this much before the first word's timestamp

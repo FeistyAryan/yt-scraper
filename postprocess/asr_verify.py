@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-Verify dataset transcripts with faster-whisper ASR.
+Verify dataset transcripts with faster-whisper ASR — keep / flag / drop.
 
 For each clip in dataset_clean.manifest.txt, runs Whisper and computes CER
-against the subtitle transcript. Clips where they diverge beyond --max-cer
-are dropped — when subtitle and audio disagree, neither can be trusted.
+against the subtitle transcript. Captions are a cross-check, not ground truth,
+so clips fall into three buckets:
+
+  keep   cer <= --review-cer   subtitle and ASR agree — trust the transcript
+  flag   cer <= --max-cer      small mismatch — routed to dataset_review.manifest.txt
+                               for human listening (report has both texts to diff)
+  drop   cer >  --max-cer      subtitle and audio diverge badly — neither trusted
 
 Recommended workflow:
-  1. Run once with --max-cer 1.0 to collect CER scores without dropping anything.
+  1. Run once with --max-cer 1.0 --review-cer 0.0 to collect CER scores only.
   2. Inspect asr_report.json to see the CER distribution for your channels.
-  3. Re-run with a threshold just above the natural "good clip" cluster.
+  3. Re-run with thresholds around the natural "good clip" cluster.
 
 Usage:
   python asr_verify.py
   python asr_verify.py --input ../dataset_clean.manifest.txt --device cuda
-  python asr_verify.py --model-size large-v3 --max-cer 0.3
-  python asr_verify.py --max-cer 1.0  # dry run — keep everything, just report CERs
+  python asr_verify.py --model-size large-v3 --review-cer 0.15 --max-cer 0.5
 """
 
 from __future__ import annotations
@@ -67,6 +71,12 @@ def parse_args() -> argparse.Namespace:
         help="Output manifest for verified clips",
     )
     parser.add_argument(
+        "--review-output",
+        type=Path,
+        default=root / "dataset_review.manifest.txt",
+        help="Manifest for flagged clips awaiting human review",
+    )
+    parser.add_argument(
         "--report",
         type=Path,
         default=root / "asr_report.json",
@@ -91,12 +101,21 @@ def parse_args() -> argparse.Namespace:
         help="Override compute type (default: float16 for cuda, int8 for cpu)",
     )
     parser.add_argument(
+        "--review-cer",
+        type=float,
+        default=0.10,
+        help=(
+            "Keep clip outright if CER <= this. Above it (up to --max-cer) the "
+            "clip is flagged for human review instead of kept."
+        ),
+    )
+    parser.add_argument(
         "--max-cer",
         type=float,
-        default=0.2,
+        default=0.40,
         help=(
             "Drop clip if CER exceeds this value (0.0–1.0). "
-            "Use 1.0 for a dry run that keeps everything and only reports scores."
+            "Use 1.0 for a dry run that flags/keeps everything and only reports scores."
         ),
     )
     parser.add_argument(
@@ -120,7 +139,7 @@ def main() -> None:
     if not args.input.is_file():
         print(f"ERROR: Input manifest not found: {args.input}", file=sys.stderr)
         print(
-            "Run filter_clips.py first to generate dataset_clean.manifest.txt",
+            "Run clean_clips.py first to generate dataset_clean.manifest.txt",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -134,16 +153,24 @@ def main() -> None:
 
     stats: Counter = Counter()
     dropped_samples: list[dict] = []
+    flagged_samples: list[dict] = []
     cer_scores: list[float] = []
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    if args.output.exists():
-        args.output.unlink()
+    # Full subtitle-vs-ASR diff for every flagged clip, one JSON per line —
+    # this is what the human reviewer works from.
+    review_details = args.review_output.with_suffix(".details.jsonl")
+
+    for path in (args.output, args.review_output, review_details):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            path.unlink()
 
     entries = list(iter_manifest(args.input))
     stats["total"] = len(entries)
 
-    with args.output.open("w", encoding="utf-8") as out_handle:
+    with args.output.open("w", encoding="utf-8") as out_handle, args.review_output.open(
+        "w", encoding="utf-8"
+    ) as review_handle, review_details.open("w", encoding="utf-8") as details_handle:
         for entry in tqdm(entries, desc="ASR verification", unit="clip"):
             if not entry.audio_path.is_file():
                 stats["dropped"] += 1
@@ -190,6 +217,22 @@ def main() -> None:
                     )
                 continue
 
+            if result.cer_score > args.review_cer:
+                # Small mismatch — captions give constant tiny errors, so this is
+                # not an automatic drop. A human decides whether audio or text wins.
+                stats["flagged_for_review"] += 1
+                review_handle.write(format_line(entry) + "\n")
+                detail = {
+                    "audio_path": str(entry.audio_path),
+                    "cer": round(result.cer_score, 4),
+                    "subtitle": entry.transcript,
+                    "asr": result.asr_transcript,
+                }
+                details_handle.write(json.dumps(detail, ensure_ascii=False) + "\n")
+                if len(flagged_samples) < args.max_drop_samples:
+                    flagged_samples.append(detail)
+                continue
+
             stats["kept"] += 1
             out_handle.write(format_line(entry) + "\n")
 
@@ -212,14 +255,17 @@ def main() -> None:
         "verified_at": datetime.now(timezone.utc).isoformat(),
         "input": str(args.input.resolve()),
         "output": str(args.output.resolve()),
+        "review_output": str(args.review_output.resolve()),
         "model": args.model_size,
         "device": args.device,
         "thresholds": {
+            "review_cer": args.review_cer,
             "max_cer": args.max_cer,
             "min_hindi_prob": args.min_hindi_prob,
         },
         "stats": dict(stats),
         "cer_distribution": cer_stats,
+        "flagged_samples": flagged_samples,
         "dropped_samples": dropped_samples,
     }
 
@@ -229,9 +275,10 @@ def main() -> None:
     )
 
     kept = stats["kept"]
+    flagged = stats["flagged_for_review"]
     dropped = stats["dropped"]
     print(
-        f"\nDone.  kept={kept}  dropped={dropped}"
+        f"\nDone.  kept={kept}  flagged={flagged}  dropped={dropped}"
         f"  (high_cer={stats.get('dropped_high_cer', 0)}"
         f"  wrong_language={stats.get('dropped_wrong_language', 0)}"
         f"  error={stats.get('dropped_error', 0)}"
@@ -244,6 +291,7 @@ def main() -> None:
             f"  p90={cer_stats['p90']:.3f}"
         )
     print(f"Verified manifest : {args.output.resolve()}")
+    print(f"Review manifest   : {args.review_output.resolve()}  ({flagged} clips for human check)")
     print(f"Report            : {args.report.resolve()}")
 
 

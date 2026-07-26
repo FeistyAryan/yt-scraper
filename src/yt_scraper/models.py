@@ -26,6 +26,8 @@ class VideoMetadata(BaseModel):
     # All available subtitle language codes (manual + auto), derived from the
     # single metadata fetch so no extra --list-subs call is needed.
     subtitle_langs: list[str] = []
+    # Human-uploaded tracks only (yt-dlp "subtitles", not "automatic_captions").
+    manual_subtitle_langs: list[str] = []
 
 
 class ChannelVideo(BaseModel):

@@ -14,6 +14,7 @@ from ...errors import DownloadError
 from ...models import AudioTrackInfo, ChannelVideo, SubtitleTrackInfo, VideoMetadata
 from ...process.run_command import run_command
 from .track_selector import (
+    AudioTrackClassification,
     build_audio_format_selector,
     build_subtitle_lang_arg,
     classify_audio_track,
@@ -86,6 +87,7 @@ class YtDlpClient:
             channel_id=data.get("channel_id"),
             duration_sec=data.get("duration"),
             subtitle_langs=subtitle_langs,
+            manual_subtitle_langs=manual_langs,
         )
 
     async def list_channel_videos(self, channel_url: str) -> list[ChannelVideo]:
@@ -140,7 +142,24 @@ class YtDlpClient:
             }
         return None
 
-    async def download_audio(self, url: str, work_dir: str) -> AudioTrackInfo:
+    async def probe_audio_track(self, url: str) -> AudioTrackClassification:
+        """Classify the audio track the format selector would pick, without downloading."""
+        fmt = build_audio_format_selector(
+            self.config.audio_track.preferred_langs,
+            self.config.audio_track.prefer_dub,
+        )
+        try:
+            selected_format = await self.probe_selected_format(url, fmt)
+        except Exception as error:
+            raise DownloadError(
+                "Could not resolve an audio format for this video",
+                {"url": url, "format": fmt, "stderr": _detail(error, "stderr")},
+            ) from error
+        return classify_audio_track(selected_format, self.config.audio_track.preferred_langs)
+
+    async def download_audio(
+        self, url: str, work_dir: str, track: AudioTrackClassification | None = None
+    ) -> AudioTrackInfo:
         work = Path(work_dir)
         work.mkdir(parents=True, exist_ok=True)
 
@@ -150,15 +169,8 @@ class YtDlpClient:
             self.config.audio_track.prefer_dub,
         )
 
-        try:
-            selected_format = await self.probe_selected_format(url, fmt)
-        except Exception as error:
-            raise DownloadError(
-                "Could not resolve an audio format for this video",
-                {"url": url, "format": fmt, "stderr": _detail(error, "stderr")},
-            ) from error
-
-        track = classify_audio_track(selected_format, self.config.audio_track.preferred_langs)
+        if track is None:
+            track = await self.probe_audio_track(url)
         self.logger.info("Downloading audio via yt-dlp", url=url, format=fmt, track=track)
 
         try:
@@ -211,7 +223,6 @@ class YtDlpClient:
                     "--no-playlist",
                     "--skip-download",
                     "--write-subs",
-                    "--write-auto-subs",
                     "--sub-langs",
                     sub_langs,
                     "--convert-subs",
@@ -235,7 +246,7 @@ class YtDlpClient:
         )
         if selected is None:
             raise DownloadError(
-                "No Hindi subtitles found (manual or auto)",
+                "No manual Hindi subtitles found",
                 {"url": url, "work_dir": work_dir},
             )
 

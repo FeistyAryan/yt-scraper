@@ -17,8 +17,11 @@ tmp/
 .DS_Store
 .bin/
 scrape_state.json
-dataset.manifest.txt
-dataset_clean.manifest.txt
-dataset_asr_verified.manifest.txt
+dataset*.manifest.txt
+dataset*.manifest.details.jsonl
+arbitration_report.json
 filter_report.json
 asr_report.json
+clean_report.json
+finalize_report.json
+postprocess/.models/

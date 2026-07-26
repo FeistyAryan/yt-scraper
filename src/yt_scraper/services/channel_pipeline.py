@@ -15,7 +15,7 @@ from typing import Any
 import structlog
 
 from ..delay import RandomDelayStrategy
-from ..errors import NoSubtitlesError, ScraperError
+from ..errors import ScraperError, SkipVideoError
 from ..models import ChannelVideo
 from ..storage.manifest_writer import ManifestWriter
 from ..storage.scrape_state_store import ScrapeStateStore
@@ -93,11 +93,11 @@ class ChannelPipeline:
                 await self.manifest_writer.append_segments(result.segments)
                 results.append(result)
                 status = "completed"
-            except NoSubtitlesError as error:
+            except SkipVideoError as error:
                 skipped += 1
                 status = "skipped"
                 await self.state_store.mark_skipped(entry.id, error.message)
-                self.logger.warning("Skipped — no Hindi subtitles", video_id=entry.id)
+                self.logger.warning("Skipped", video_id=entry.id, reason=error.message)
             except Exception as error:  # noqa: BLE001 — any failure is recorded, not fatal
                 message = str(error)
                 stderr = error.context.get("stderr") if isinstance(error, ScraperError) else None

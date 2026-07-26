@@ -247,8 +247,8 @@ At 10k+ hours, add residential proxy rotation — delays alone are not sufficien
 ## Pipeline after scraping
 
 Post-processing lives in [`postprocess/`](postprocess/README.md) and has its own,
-heavier ML dependencies (torch, pyannote, faster-whisper) kept separate from the
-scraper so the API server stays lean. Use a dedicated virtualenv:
+heavier ML dependencies (TensorFlow, torch, faster-whisper) kept separate from
+the scraper so the API server stays lean. Use a dedicated virtualenv:
 
 ```bash
 cd postprocess
@@ -256,31 +256,35 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Step 1 — Filter clips
+### Step 1 — Clean clips
 
-Discard clips with overlapping speech, background music/noise, or clicks/pops:
-
-```bash
-export HF_TOKEN=hf_...        # see postprocess/README.md
-python filter_clips.py
-```
-
-Output: `dataset_clean.manifest.txt` + `filter_report.json`
-
-### Step 2 — ASR transcript verification
-
-Confirm each clip's subtitle matches the audio (faster-whisper + CER):
+Drop music/noise (inaSpeechSegmenter classifies every frame) and speaker
+inconsistencies (ECAPA-TDNN embeddings — mid-clip voice changes, per-video
+voice outliers). No HF token needed:
 
 ```bash
-python asr_verify.py --max-cer 1.0    # calibration run — collect CER scores first
-python asr_verify.py --max-cer 0.2 --device cuda
+python clean_clips.py
 ```
 
-Output: `dataset_asr_verified.manifest.txt` + `asr_report.json`
+Output: `dataset_clean.manifest.txt` + `clean_report.json`
+
+### Step 2 — ASR verification: keep / flag / drop
+
+Runs faster-whisper on each clip and compares with the subtitle (CER).
+Captions are a cross-check, not ground truth — near-perfect matches are kept,
+small mismatches are flagged for human review, large ones dropped:
+
+```bash
+python asr_verify.py --device cuda
+```
+
+Output: `dataset_asr_verified.manifest.txt` (keep), `dataset_review.manifest.txt`
+(+ `.details.jsonl` for human diffing), `asr_report.json`
 
 ### Step 3 — TTS training
 
-Train on the final manifest — each row is one `audio.wav` + Hindi transcript.
+Train on the verified manifest — each row is one `audio.wav` + Hindi transcript.
+Fold in reviewed clips from the review manifest as humans clear them.
 
 See [`postprocess/README.md`](postprocess/README.md) for thresholds, tokens, and tuning.
 

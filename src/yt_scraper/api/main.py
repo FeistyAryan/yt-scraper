@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..container import build_container
-from ..errors import DependencyError, DownloadError, NoSubtitlesError, ScraperError
+from ..errors import DependencyError, DownloadError, ScraperError, SkipVideoError
 from .jobs import JobStore
 from .routes import router
 
@@ -45,9 +45,10 @@ def create_app() -> FastAPI:
     )
     app.include_router(router)
 
-    @app.exception_handler(NoSubtitlesError)
-    async def _no_subtitles(request: Request, exc: NoSubtitlesError) -> JSONResponse:
-        # Not an error condition per se — the video simply isn't usable.
+    @app.exception_handler(SkipVideoError)
+    async def _skip_video(request: Request, exc: SkipVideoError) -> JSONResponse:
+        # Not an error condition per se — the video simply isn't usable
+        # (no Hindi captions, non-Hindi original audio, auto-dub track, ...).
         return _error_response(422, exc)
 
     @app.exception_handler(DependencyError)

@@ -76,18 +76,22 @@ def _iter_vtt_blocks(content: str):
 def parse_vtt(content: str) -> list[SubtitleCue]:
     raw_cues: list[SubtitleCue] = []
 
+    # YouTube auto-captions use a rolling format (line 1 = previous cue's tail
+    # carried over as context, line 2 = the new words), so there we keep only the
+    # last line to avoid repetition. Manual subs instead wrap a single utterance
+    # across multiple display lines, all of which are real content — joining them
+    # is required or every multi-line cue loses all but its final line. Word-timing
+    # tags appear only in the rolling format, so they tell the two apart.
+    rolling = has_word_timing(content)
+
     for start_sec, end_sec, text_lines in _iter_vtt_blocks(content):
         # Skip YouTube's tiny "flash" transition cues (< 200ms) — they only
         # repeat the previous line and add no new content.
         if end_sec - start_sec < 0.2:
             continue
 
-        # YouTube auto-captions use a rolling format: line 1 = previous cue's text
-        # carried over (context), line 2 = the new words. Taking the last line gives
-        # the new content without repetition. Manual subs have a single line, so
-        # last line == only line — no change.
-        new_line = text_lines[-1] if text_lines else ""
-        text = _strip_tags(new_line)
+        raw_line = text_lines[-1] if rolling and text_lines else " ".join(text_lines)
+        text = _strip_tags(raw_line)
 
         if text and end_sec > start_sec:
             raw_cues.append(SubtitleCue(start_sec=start_sec, end_sec=end_sec, text=text))

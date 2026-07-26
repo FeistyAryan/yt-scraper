@@ -9,7 +9,7 @@ from pathlib import Path
 import structlog
 
 from ..config import Config
-from ..errors import NoSubtitlesError
+from ..errors import NoSubtitlesError, WrongAudioLanguageError
 from ..models import AudioSegment, AudioTrackInfo, VideoScrapeResult
 from ..storage.output_layout import OutputLayout
 from ..tools.ffmpeg.client import FfmpegClient
@@ -39,22 +39,41 @@ class VideoPipeline:
         self.chunker = chunker
 
     async def run(self, url: str, work_dir: str) -> VideoScrapeResult:
-        """Scrape one video. Raises NoSubtitlesError when there are no Hindi subs —
-        the caller (channel mode) should skip, not abort."""
+        """Scrape one video. Raises NoSubtitlesError when there are no manual
+        Hindi subs — the caller (channel mode) should skip, not abort."""
         metadata = await self.yt_dlp.fetch_metadata(url)
         self.logger.info("Processing video", video_id=metadata.id, title=metadata.title)
 
         # Subtitle langs come from the metadata fetch — no extra round-trip.
-        has_hindi_subs = any(lang.lower().startswith("hi") for lang in metadata.subtitle_langs)
+        # Manual (human-uploaded) Hindi subs only: auto-captions are ASR output
+        # and would poison TTS training text.
+        has_hindi_subs = any(
+            lang.lower().startswith("hi") for lang in metadata.manual_subtitle_langs
+        )
         if not has_hindi_subs:
             raise NoSubtitlesError(metadata.id, url)
+
+        # Probe the audio track before downloading anything. Non-Hindi originals
+        # mean the Hindi subs are translations (human or auto) of other-language
+        # speech; dub tracks (even "hi") are usually YouTube auto-dubs —
+        # synthetic voices that must never enter TTS training data. "unknown" (untagged single-track videos) passes and
+        # is caught downstream by the alignment/ASR language gates.
+        probed_track = await self.yt_dlp.probe_audio_track(url)
+        wrong_language = (
+            probed_track.language != "unknown"
+            and not probed_track.language.lower().startswith("hi")
+        )
+        if probed_track.source == "dub" or wrong_language:
+            raise WrongAudioLanguageError(
+                metadata.id, url, probed_track.language, probed_track.source
+            )
 
         await self.layout.ensure_video_dirs(metadata.id)
 
         work = Path(work_dir)
         # Audio + subtitle downloads are independent; run them concurrently.
         audio_track, subtitle_track = await asyncio.gather(
-            self.yt_dlp.download_audio(url, str(work / "audio")),
+            self.yt_dlp.download_audio(url, str(work / "audio"), track=probed_track),
             self.yt_dlp.download_subtitles(url, str(work / "subs")),
         )
 
